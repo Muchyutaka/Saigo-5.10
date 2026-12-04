@@ -6,9 +6,9 @@
 
 # Saigo GKI
 
-> *"The last of 5.10, daily driven."*
+> *"Built with intent. Driven daily."*
 
-**A custom GKI kernel based on `5.10.276` for `android12-5.10`, built for daily use with root and hiding baked in.**
+**A custom GKI kernel based on `5.10.276 (EOL)` for `android12-5.10`, built for daily use with root,hiding and more baked in.**
 
 Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 
