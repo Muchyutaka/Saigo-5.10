@@ -7,94 +7,88 @@
                 |___/
 ```
 
-# Saigo GKI — android12-5.10
+# Saigo
 
-[![Build Saigo GKI Kernel](https://github.com/Muchyutaka/Saigo-5.10/actions/workflows/build.yml/badge.svg)](https://github.com/Muchyutaka/Saigo-5.10/actions/workflows/build.yml)
+My personal GKI kernel for android12-5.10 devices, sitting on 5.10.276 (the last
+5.10 LTS). Built with AOSP clang 21, ThinLTO + Polly + O3, and a bunch of
+scheduler/network tweaks I daily drive.
 
-Custom Android Generic Kernel Image (GKI 2.0) based on the **android12-5.10**
-Android Common Kernel, at **Linux 5.10.276** — the final 5.10 LTS release.
+`uname -r` gives you `5.10.276-Saigo-Muchyutaka`.
 
-```
-uname -r  →  5.10.276-Saigo-Muchyutaka
-```
+## what's in it
 
-## Features
+- BORE + CASS schedulers, SchedHorizon cpufreq governor, prefer-silver
+- BBRv3 as the default congestion control (plus bbrplus, westwood, htcp, bic)
+- SukiSU-Nova (builtin branch) with KPM, and SUSFS v2.4.0 patched in for hiding
+- NoMount path redirection subsystem compiled in (CONFIG_NOMOUNT)
+- SSG io sched default, TEO/NAP idle, RCU lazy, boeffla wakelock blocker
+- ThinLTO, Polly, -O3, CFI + shadow call stack kept from GKI
+- WireGuard, exFAT, DAMON
+- AnyKernel3 zip with a silly ASCII banner, kernel-only swap so the GKI ramdisk
+  is left alone
 
-| Area | What's inside |
-|---|---|
-| Scheduler | **BORE** (Burst-Oriented Response Enhancer) + **CASS** (Capacity Aware Superset Scheduler) + **SchedHorizon** cpufreq governor (boost/kungfu/util/wake-boost), prefer-silver |
-| Networking | **BBRv3** (KMI-safe 5.10 port, default congestion control) + BBRplus, Westwood, HTCP, BIC; WireGuard |
-| Root | **SukiSU-Nova** built-in (`CONFIG_KSU=y`) with **KPM** support — use the [official Nova manager](https://github.com/SukiSU-Nova/SukiSU-Nova/releases). Nova's hiding stack (mount/selinux/uts/avc/cpu spoof) is managed from the app's Kernel Extension Center |
-| Toolchain | AOSP **clang-r574158 (clang 21.0.0)** by default; r584948 / r614150 selectable in CI |
-| Optimization | **ThinLTO + Polly + -O3**, CFI, Shadow Call Stack, RCU lazy, TEO + NAP idle governors, **SSG** I/O scheduler (default), Boeffla wakelock blocker, WQ power-efficient, DAMON sysfs, tuned anon/clean watermarks |
-| KMI | android12 **KMI 9** preserved — BORE uses `ANDROID_KABI` reserved padding; vendor modules keep loading (release string is ignored for CRC'd modules) |
-| Installer | AnyKernel3 zip with a cool ASCII banner; kernel-only swap, GKI ramdisk untouched |
-| Extras | Boot-time ASCII logo in dmesg, exFAT, DAMON monitoring, ADIOS/BFQ/Kyber I/O schedulers available |
+KMI 9 is preserved, so vendor modules still load. BORE rides the ANDROID_KABI
+reserved padding instead of breaking the layout.
 
-> Kernel-side SUSFS is intentionally **not** patched in (its enable patch
-> targets tiann/KernelSU, not Nova). Nova's built-in hiding extensions cover
-> the same ground and are configured from the manager.
+## root + susfs
 
-## Building
+Root is SukiSU-Nova, grab the manager APK from their releases. SUSFS is compiled
+into the kernel (the builtin Nova branch + susfs4ksu v2.4.0 gki-android12-5.10
+patches), but you still need the userspace module to actually drive the hiding:
+flash [sidex15/ksu_module_susfs](https://github.com/sidex15/ksu_module_susfs) in
+the manager like any other module, then configure it from there.
 
-### GitHub Actions (recommended)
+NoMount is also in-kernel; its userspace side is the
+[maxsteeel/nomount](https://github.com/maxsteeel/nomount) metamodule, flashed the
+same way. It does path redirection / virtual file injection without real mounts.
 
-1. Push this repo to GitHub (or use this one).
-2. **Actions → "Build Saigo GKI Kernel" → Run workflow**.
-   - `clang_version`: `r574158` (default, clang 21.0.0 — fetched from its pinned AOSP commit) — `r547379` (clang 20, safest), or newer `r584948`/`r614150`/`r639965`.
-   - `lto`: `thin` (default) / `full` / `none`.
-   - `polly`: on by default.
-   - `create_release`: publish a GitHub Release with the zip.
-3. Download the `Saigo-5.10.276-Saigo-Muchyutaka-AnyKernel3` artifact.
+## building
 
-Pushes to `main` and `v*` tags also trigger builds; tags publish releases.
+Easiest is GitHub Actions: Actions -> "Build Saigo GKI Kernel" -> Run workflow.
+Defaults are clang r574158, thin LTO, Polly on. Tick create_release if you want
+a release with the zip attached. Pushes to main and v* tags build too.
 
-### Locally
+Locally:
 
 ```sh
-# AOSP clang r574158 in PATH (or CLANG_PATH=/path/to/clang-r574158/bin)
-sudo apt install bc bison build-essential cpio flex kmod libelf-dev libssl-dev lz4 python3 zip
+# put AOSP clang r574158 in PATH, or set CLANG_PATH=/path/to/clang-r574158/bin
+sudo apt install bc bison build-essential binutils-aarch64-linux-gnu cpio flex \
+    kmod libelf-dev libssl-dev lz4 python3 zip
 scripts/saigo/build.sh
 ```
 
-Outputs `out/arch/arm64/boot/Image{,.lz4}` and `dist/Saigo-*-AnyKernel3-local.zip`.
+You get `out/arch/arm64/boot/Image{,.lz4}` and a zip in `dist/`.
 
-## Flashing
+## flashing
 
-1. **Back up your stock boot image first.**
-2. Flash the AnyKernel3 zip with **KernelFlasher / Horizon Kernel Flasher / TWRP**
-   on a GKI 2.0 device running an **android12-5.10** kernel.
-3. Reboot, install the **SukiSU-Nova manager APK**, grant root, enjoy.
+Back up your stock boot first. Flash the AnyKernel3 zip with KernelFlasher /
+Horizon Kernel Flasher / TWRP on an android12-5.10 GKI device, reboot, install
+the Nova manager + the susfs module. A/B slots are handled automatically.
 
-The installer prints the Saigo ASCII banner, swaps only the kernel inside
-`boot` (A/B slots auto-detected), and leaves the GKI ramdisk, vendor_boot and
-vbmeta handling to AnyKernel3's defaults.
+Only flash this on android12-5.10 GKI devices. Don't come crying to me if you
+flash it on something else.
 
-## Repo layout (Saigo-specific)
+## layout
 
 ```
-.github/workflows/build.yml   CI: clang fetch → defconfig → build → AK3 zip → release
-anykernel/anykernel.sh        installer script + ASCII banner (overlaid onto AnyKernel3)
-drivers/kernelsu/             vendored SukiSU-Nova (see SAIGO-VENDOR.md)
-scripts/saigo/build.sh        local build mirroring CI
-init/main.c                   boot ASCII banner
-arch/arm64/configs/gki_defconfig   all Saigo tuning lives here
-ANDROID_KERNEL_PATCHES.md     upstream ACK patch-submission guide
+.github/workflows/build.yml   the CI
+anykernel/anykernel.sh        installer + banner
+drivers/kernelsu/             vendored SukiSU-Nova builtin (see SAIGO-VENDOR.md)
+fs/susfs.c                    susfs core
+scripts/saigo/build.sh        local build
+init/main.c                   boot banner
+arch/arm64/configs/gki_defconfig   all the tuning
 ```
 
-## Credits
+## credits
 
-- Google / AOSP — Android Common Kernel & clang prebuilts
-- [firelzrd](https://github.com/firelzrd/bore-scheduler) — BORE scheduler
-- [kerneltoast](https://github.com/kerneltoast) — CASS scheduler
-- SchedHorizon authors — horizon cpufreq governor
-- Google BBR team — BBRv3 (5.10 KMI-safe port)
-- [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) (ShirkNeko & contributors) — kernel root + KPM
-- [osm0sis](https://github.com/osm0sis/AnyKernel3) — AnyKernel3
-- AnyaKernel staging — base tuning this fork builds on
+Google/AOSP for the common kernel and clang, firelzrd for BORE, kerneltoast for
+CASS, the SchedHorizon folks, Google's BBR team, SukiSU-Nova (ShirkNeko et al),
+simonpunk for susfs4ksu, sidex15 for the susfs module, maxsteeel for NoMount,
+osm0sis for AnyKernel3.
 
-## Disclaimer
+## disclaimer
 
-Flash at your own risk. This kernel modifies scheduling, memory and network
-behavior and ships kernel-level root. Keep a stock boot backup. Not affiliated
-with Google or the Android Open Source Project.
+Flash at your own risk. This ships kernel-level root and changes scheduling,
+memory and network behaviour. Keep a stock boot backup. Not affiliated with
+Google or AOSP.

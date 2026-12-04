@@ -1,11 +1,8 @@
 name: Build Saigo GKI Kernel
 
-# Builds the Saigo android12-5.10 GKI kernel (5.10.276-Saigo-Muchyutaka)
-# with AOSP clang, packages it into an AnyKernel3 flashable zip, and
-# optionally publishes a GitHub Release.
-#
-# Everything (BORE, CASS, SchedHorizon, BBRv3, SukiSU-Nova, KPM, ThinLTO,
-# Polly, O3, ...) is already integrated in-tree; CI only compiles + packages.
+# Build the Saigo android12-5.10 GKI kernel, wrap it in an AnyKernel3 zip,
+# and optionally cut a release. All the features are already in-tree, this
+# just compiles and packages.
 
 on:
   workflow_dispatch:
@@ -160,12 +157,8 @@ jobs:
       - name: Configure kernel (gki_defconfig + Saigo options)
         run: |
           set -euo pipefail
-          # CROSS_COMPILE is REQUIRED on 5.10 even with LLVM=1: the top-level
-          # Makefile only emits clang's --target flag when CROSS_COMPILE is set
-          # (Makefile:590). Without it clang compiles for the x86_64 host and
-          # kernel/bounds.s fails with "unknown register name 'x0' in asm".
-          # LLVM=1 still picks clang/lld/llvm-* for every tool; the GNU cross
-          # binutils are only used for --prefix/--gcc-toolchain discovery.
+          # 5.10 only passes --target to clang when CROSS_COMPILE is set, so it's
+          # needed even with LLVM=1 (otherwise clang builds for the host).
           MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- O="$OUT_DIR" LOCALVERSION=)
           make "${MAKE_ARGS[@]}" gki_defconfig
 
@@ -274,21 +267,17 @@ jobs:
       - name: Build summary
         run: |
           {
-            echo "## Saigo GKI build :rocket:"
+            echo "## Saigo build"
             echo ""
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Kernel release | \`$KERNEL_RELEASE\` |"
-            echo "| Base | android12-5.10 (KMI 9), 5.10.276 |"
-            echo "| Toolchain | $CLANG_FULL_VERSION |"
-            echo "| LTO / Polly | $LTO_MODE / $POLLY |"
-            echo "| Root | SukiSU-Nova (built-in) + KPM |"
-            echo "| Scheduler | BORE + CASS + SchedHorizon |"
-            echo "| TCP | BBRv3 (default) |"
-            echo "| Flashable zip | \`$AK3_ZIP\` |"
+            echo "- release: \`$KERNEL_RELEASE\`"
+            echo "- base: android12-5.10 (KMI 9), 5.10.276"
+            echo "- toolchain: $CLANG_FULL_VERSION"
+            echo "- LTO/Polly: $LTO_MODE / $POLLY"
+            echo "- root: SukiSU-Nova builtin + KPM + SUSFS v2.4.0 + NoMount"
+            echo "- sched: BORE + CASS + SchedHorizon, BBRv3 default"
+            echo "- zip: \`$AK3_ZIP\`"
             echo ""
-            echo "Flash the AnyKernel3 zip with KernelFlasher / Horizon Kernel Flasher / TWRP,"
-            echo "then install the [SukiSU-Nova manager](https://github.com/SukiSU-Nova/SukiSU-Nova/releases)."
+            echo "Flash the zip, then install the Nova manager, the sidex15 susfs module and the nomount metamodule."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish GitHub Release
@@ -305,20 +294,19 @@ jobs:
           {
             echo "## Saigo ${KERNEL_RELEASE}"
             echo ""
-            echo "- Base: android12-5.10 GKI (KMI 9), Linux 5.10.276 (final 5.10 LTS)"
-            echo "- Scheduler: BORE + CASS + SchedHorizon"
-            echo "- TCP: BBRv3 default (+ BBRplus, Westwood, HTCP, BIC)"
-            echo "- Root: SukiSU-Nova built-in + KPM — install the SukiSU-Nova manager APK"
-            echo "- Toolchain: ${CLANG_FULL_VERSION}"
-            echo "- LTO: ${LTO_MODE}, Polly: ${POLLY}, -O3"
-            echo "- I/O: SSG scheduler default; TEO idle governor; RCU lazy; Boeffla wakelock blocker"
+            echo "android12-5.10 GKI (KMI 9), Linux 5.10.276. Built with ${CLANG_FULL_VERSION},"
+            echo "${LTO_MODE} LTO, Polly ${POLLY}, -O3."
             echo ""
-            echo "### Flashing"
-            echo "1. Backup your stock boot image."
-            echo "2. Flash \`${AK3_ZIP}\` with KernelFlasher / Horizon Kernel Flasher / TWRP (GKI android12-5.10 devices only)."
-            echo "3. Reboot, install the SukiSU-Nova manager, enjoy."
+            echo "- BORE + CASS + SchedHorizon, BBRv3 default"
+            echo "- SukiSU-Nova builtin + KPM, SUSFS v2.4.0 + NoMount in-kernel"
+            echo "- SSG io sched, TEO idle, RCU lazy, boeffla wakelock blocker"
             echo ""
-            echo "\`uname -r\` → \`${KERNEL_RELEASE}\`"
+            echo "### flashing"
+            echo "1. back up your stock boot"
+            echo "2. flash \`${AK3_ZIP}\` with KernelFlasher / Horizon Kernel Flasher / TWRP (android12-5.10 GKI only)"
+            echo "3. reboot, install the Nova manager, the sidex15/ksu_module_susfs module and the maxsteeel/nomount metamodule"
+            echo ""
+            echo "\`uname -r\` -> \`${KERNEL_RELEASE}\`"
           } > release-notes.md
           gh release create "$TAG" \
             "$AK3_ZIP" \

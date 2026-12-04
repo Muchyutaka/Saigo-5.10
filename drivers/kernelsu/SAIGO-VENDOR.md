@@ -1,66 +1,69 @@
-# Vendored SukiSU-Nova
+# vendored SukiSU-Nova
 
-This directory is a vendored copy of the SukiSU-Nova kernel-side root solution
-(the `kernel/` directory of the upstream repository), integrated in-tree as
-`drivers/kernelsu` and built via `CONFIG_KSU`.
+This is the `kernel/` directory of SukiSU-Nova, dropped in as `drivers/kernelsu`
+and built with `CONFIG_KSU`. We use the **builtin** branch (manual hooks), not
+main, because that's the one that carries the SUSFS support and pairs with the
+susfs4ksu inline-hook patches.
 
-## Provenance
+- upstream: https://github.com/SukiSU-Nova/SukiSU-Nova
+- branch: `builtin`
+- commit: `4bec532dd447`
+- license: GPL-2.0-only (see LICENSE)
+- manager: `com.sukisu.nova`, from the upstream releases
 
-| | |
-|---|---|
-| Upstream | https://github.com/SukiSU-Nova/SukiSU-Nova |
-| Branch | `main` |
-| Commit | `1439545f12bffe0263690ba862139b70ee5f20cf` (2026-11-17) |
-| Upstream tag at vendoring time | `v3.0.0` |
-| Commits on main at that commit | 4008 |
-| Kernel-side license | GPL-2.0-only (see `LICENSE`) |
-| Manager | https://github.com/SukiSU-Nova/SukiSU-Nova/releases (package `com.sukisu.nova`) |
+## local changes
 
-## Local modifications
+The upstream Makefile figures out KSU_VERSION by poking git history and the
+GitHub releases API at build time. That doesn't work in a clean CI checkout and
+isn't reproducible, so it's replaced with a hard pin:
 
-1. `Kbuild`: the upstream version block queries git history and a live release
-   API (`git.zako.shirkneko.top`) at build time. It is replaced with a
-   deterministic block pinned to the vendored commit
-   (`KSU_VERSION = 30000 + 4008 + 996 = 35004`,
-   `KSU_VERSION_FULL = v3.0.0-1439545f@main`), marked with
-   `# CI: deterministic KSU_VERSION`. No other source changes.
-2. `include/uapi`: upstream this is a symlink to `../../uapi` (the `uapi/`
-   directory at the repository root, shared with userspace). Vendoring only
-   `kernel/` would leave it dangling, so the symlink is replaced with real
-   copies of the eight headers from `uapi/` at the same pinned commit
-   (`app_profile.h`, `extension.h`, `feature.h`, `ksu.h`, `manager.h`,
-   `selinux.h`, `sulog.h`, `supercall.h`). All `-I$(KSU_KERNEL_DIR)/include`
-   lookups of `"uapi/*.h"` resolve against these files.
+```
+KSU_VERSION      := 35004
+KSU_VERSION_FULL := v3.0.0-4bec532d@builtin
+```
 
-## Integration points (outside this directory)
+Nothing else in the Nova source is touched. `include/uapi` is a real directory
+on this branch (no symlink to fix up).
+
+## susfs
+
+The SUSFS core lives outside this directory:
+
+- `fs/susfs.c`, `include/linux/susfs.h`, `include/linux/susfs_def.h`
+- the `50_add_susfs_in_gki-android12-5.10.patch` hooks applied across fs/,
+  kernel/, security/selinux, mm, block, drivers/input
+
+Source is susfs4ksu **v2.4.0**, gki-android12-5.10 branch (simonpunk/susfs4ksu,
+taken from a GitHub mirror since the canonical repo is on GitLab). Two small
+adaptations were needed for this tree:
+
+- `fs/stat.c` vfs_statx hunk re-applied by hand (our ACK has the `if (error)
+  goto out_path` check before the mnt_id assignment, which the patch context
+  didn't expect)
+- `ksu_su_compat_enabled` is a plain bool in Nova builtin, not a static key, so
+  the `static_branch_likely(&ksu_su_compat_enabled)` guards in fs/exec.c,
+  fs/open.c, fs/stat.c were changed to plain bool reads
+- `ksu_handle_sys_read` in fs/read_write.c passes `&buf, &count` to match Nova's
+  3-argument signature
+
+The userspace side is the sidex15/ksu_module_susfs module, flashed separately.
+
+## integration points
 
 - `drivers/Kconfig`: `source "drivers/kernelsu/Kconfig"`
 - `drivers/Makefile`: `obj-$(CONFIG_KSU) += kernelsu/`
-- `arch/arm64/configs/gki_defconfig`: `CONFIG_KSU=y`, `CONFIG_KPM=y`
+- `arch/arm64/configs/gki_defconfig`: CONFIG_KSU=y, CONFIG_KPM=y,
+  CONFIG_KSU_SUSFS=y + the SUSFS sub-options
 
-## Notes
-
-- Hooks use the `sys_enter` tracepoint + LSM hooks; `CONFIG_KPROBES=y` and
-  `CONFIG_EXT4_FS=y` (both in gki_defconfig) satisfy the Kconfig dependencies.
-- KPM (kernel patch modules) is enabled; it selects `KALLSYMS`/`KALLSYMS_ALL`,
-  which gki_defconfig already enables.
-- The official SukiSU-Nova manager signature is pinned in `Kbuild`
-  (`KSU_EXPECTED_SIZE` / `KSU_EXPECTED_HASH`); use the official release APK.
-- Kernel-side SUSFS (simonpunk/susfs4ksu) is **not** patched in: its enable
-   patch targets tiann/KernelSU and does not apply to SukiSU-Nova. Nova ships
-   its own hiding stack instead (mount_hide, selinux_hide, uts/avc/cpu spoof
-   extensions, managed from the Nova manager's Kernel Extension Center).
-
-## Updating
+## updating
 
 ```sh
-git clone https://github.com/SukiSU-Nova/SukiSU-Nova /tmp/nova
+git clone -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova /tmp/nova
 rm -rf drivers/kernelsu && mkdir drivers/kernelsu
 cp -r /tmp/nova/kernel/. drivers/kernelsu/
-# materialize the uapi symlink (see "Local modifications" #2):
-rm drivers/kernelsu/include/uapi
-mkdir drivers/kernelsu/include/uapi
-cp /tmp/nova/uapi/*.h drivers/kernelsu/include/uapi/
-# re-apply the deterministic Kbuild version block (see above), then:
-# update the commit/count/tag in this file and in Kbuild.
+# re-pin the version block in Makefile, update the commit above
 ```
+
+For susfs, re-copy the three core files from the susfs4ksu gki-android12-5.10
+branch and re-apply the 50_add patch (watch the fs/stat.c hunk and the
+ksu_su_compat_enabled / ksu_handle_sys_read adaptations noted above).
