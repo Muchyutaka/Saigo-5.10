@@ -2,7 +2,8 @@
 # Saigo GKI local build -- mirrors .github/workflows/build.yml
 #
 # Requirements: AOSP clang (default r574158) in PATH or CLANG_PATH, plus
-# bc bison flex libelf-dev libssl-dev lz4 python3 zip git cpio kmod.
+# bc bison flex libelf-dev libssl-dev lz4 python3 zip git cpio kmod and
+# binutils-aarch64-linux-gnu (for clang --prefix/--gcc-toolchain discovery).
 #
 # Usage:
 #   scripts/saigo/build.sh                 # thin LTO + Polly + O3 (repo defaults)
@@ -28,7 +29,10 @@ fi
 command -v clang >/dev/null || { echo "error: clang not found (set CLANG_PATH)"; exit 1; }
 clang --version | head -n1
 
-MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 O="$OUT" LOCALVERSION=)
+# CROSS_COMPILE is required on 5.10 even with LLVM=1: without it the top-level
+# Makefile never passes --target to clang (Makefile:590) and the build fails
+# with "unknown register name 'x0' in asm". LLVM=1 still selects clang/lld.
+MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- O="$OUT" LOCALVERSION=)
 
 echo "==> gki_defconfig"
 make "${MAKE_ARGS[@]}" gki_defconfig

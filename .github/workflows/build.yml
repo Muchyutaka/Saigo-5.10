@@ -93,8 +93,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio flex git kmod libelf-dev libssl-dev \
-            libtinfo5 lz4 python3 python-is-python3 unzip zip zlib1g-dev
+            bc bison build-essential binutils-aarch64-linux-gnu cpio flex git \
+            kmod libelf-dev libssl-dev libtinfo5 lz4 python3 python-is-python3 \
+            unzip zip zlib1g-dev
 
       - name: Cache AOSP clang
         id: clang-cache
@@ -159,7 +160,13 @@ jobs:
       - name: Configure kernel (gki_defconfig + Saigo options)
         run: |
           set -euo pipefail
-          MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 O="$OUT_DIR" LOCALVERSION=)
+          # CROSS_COMPILE is REQUIRED on 5.10 even with LLVM=1: the top-level
+          # Makefile only emits clang's --target flag when CROSS_COMPILE is set
+          # (Makefile:590). Without it clang compiles for the x86_64 host and
+          # kernel/bounds.s fails with "unknown register name 'x0' in asm".
+          # LLVM=1 still picks clang/lld/llvm-* for every tool; the GNU cross
+          # binutils are only used for --prefix/--gcc-toolchain discovery.
+          MAKE_ARGS=(ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- O="$OUT_DIR" LOCALVERSION=)
           make "${MAKE_ARGS[@]}" gki_defconfig
 
           case "$LTO_MODE" in
@@ -184,7 +191,7 @@ jobs:
       - name: Verify kernel release string
         run: |
           set -euo pipefail
-          RELEASE=$(make -s ARCH=arm64 LLVM=1 O="$OUT_DIR" LOCALVERSION= kernelrelease)
+          RELEASE=$(make -s ARCH=arm64 LLVM=1 CROSS_COMPILE=aarch64-linux-gnu- O="$OUT_DIR" LOCALVERSION= kernelrelease)
           echo "KERNEL_RELEASE=$RELEASE" >> "$GITHUB_ENV"
           echo "Kernel release: $RELEASE"
           [ "$RELEASE" = "5.10.276-Saigo-Muchyutaka" ] \
@@ -194,7 +201,8 @@ jobs:
         run: |
           set -euo pipefail
           TS="$(git log -1 --format=%cD)"
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 O="$OUT_DIR" LOCALVERSION= \
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
+            O="$OUT_DIR" LOCALVERSION= \
             KBUILD_BUILD_USER=Muchyutaka KBUILD_BUILD_HOST=Saigo \
             KBUILD_BUILD_TIMESTAMP="$TS" \
             Image Image.lz4 2>&1 | tee build.log
