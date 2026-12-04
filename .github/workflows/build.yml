@@ -16,12 +16,14 @@ on:
         default: r574158
         options:
           - r574158
+          - r547379
           - r584948
           - r614150
+          - r639965
       clang_branch:
         description: "prebuilts/clang/host/linux-x86 branch to fetch from"
         type: string
-        default: main
+        default: main-kernel
       lto:
         description: "LTO mode (thin = repo default)"
         type: choice
@@ -51,9 +53,12 @@ concurrency:
 
 env:
   CLANG_VERSION: ${{ inputs.clang_version || 'r574158' }}
-  CLANG_BRANCH: ${{ inputs.clang_branch || 'main' }}
+  CLANG_BRANCH: ${{ inputs.clang_branch || 'main-kernel' }}
   LTO_MODE: ${{ inputs.lto || 'thin' }}
   OUT_DIR: out
+  # r574158 (clang 21.0.0, the toolchain build.config.common pins) was pruned
+  # from the live prebuilts branches; fetch it from the commit that added it.
+  CLANG_R574158_COMMIT: d0e0a3882edb1acc193263ae98fce706e82aca38
 
 jobs:
   build:
@@ -102,21 +107,43 @@ jobs:
         if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          fetch_clang() {
+          CLANG_REPO=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+
+          fetch_clang_branch() {
             local branch="$1"
             rm -rf clang-prebuilts
             git clone --depth=1 --filter=blob:none --sparse -b "$branch" \
-              https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
-              clang-prebuilts
+              "$CLANG_REPO" clang-prebuilts
             git -C clang-prebuilts sparse-checkout set "clang-${CLANG_VERSION}"
             [ -x "clang-prebuilts/clang-${CLANG_VERSION}/bin/clang" ]
           }
-          # The requested branch first; fall back to the branches that carry
-          # kernel toolchains (main-kernel) and the platform default (main).
-          fetch_clang "${CLANG_BRANCH}" \
-            || fetch_clang main-kernel \
-            || fetch_clang main \
-            || { echo "::error::clang-${CLANG_VERSION} not found in AOSP prebuilts"; exit 1; }
+
+          fetch_clang_commit() {
+            local sha="$1"
+            rm -rf clang-prebuilts
+            mkdir -p clang-prebuilts/.git/info
+            git -C clang-prebuilts init -q
+            git -C clang-prebuilts remote add origin "$CLANG_REPO"
+            git -C clang-prebuilts config core.sparseCheckout true
+            echo "clang-${CLANG_VERSION}/*" > clang-prebuilts/.git/info/sparse-checkout
+            git -C clang-prebuilts fetch --depth=1 --filter=blob:none origin "$sha"
+            git -C clang-prebuilts checkout -q FETCH_HEAD
+            [ -x "clang-prebuilts/clang-${CLANG_VERSION}/bin/clang" ]
+          }
+
+          if [ "${CLANG_VERSION}" = "r574158" ]; then
+            # Pinned toolchain: fetch from the exact commit that added it.
+            fetch_clang_commit "${CLANG_R574158_COMMIT}" \
+              || { echo "::error::clang-r574158 fetch failed at pinned commit"; exit 1; }
+          else
+            # Requested branch first, then the branches that carry kernel
+            # toolchains, then the (older) platform default branch.
+            fetch_clang_branch "${CLANG_BRANCH}" \
+              || fetch_clang_branch main-kernel \
+              || fetch_clang_branch mirror-goog-main-llvm-toolchain-source \
+              || fetch_clang_branch main \
+              || { echo "::error::clang-${CLANG_VERSION} not found in AOSP prebuilts"; exit 1; }
+          fi
 
       - name: Set up clang environment
         run: |
