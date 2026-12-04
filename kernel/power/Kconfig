@@ -142,6 +142,17 @@ config PM_SLEEP
 	select PM
 	select SRCU
 
+config BOEFFLA_WL_BLOCKER
+	bool "Boeffla generic wakelock blocker driver"
+	depends on PM_SLEEP
+	help
+	  Say Y to enable the Boeffla generic wakelock blocker driver (andip71).
+	  It allows blocking configurable kernel wakelocks (e.g. qcom_rx_wakelock,
+	  wlan, NETLINK) from keeping the system awake. The blocked list is
+	  user-configurable at runtime via
+	  /sys/devices/virtual/misc/boeffla_wakelock_blocker/wakelock_blocker.
+	  If unsure, say N.
+
 config PM_SLEEP_SMP
 	def_bool y
 	depends on SMP

@@ -11,6 +11,7 @@
 # Normal rules (sorted alphabetically)
 #
 .*
+!.github/
 *.a
 *.asn1.[ch]
 *.bin
@@ -155,3 +156,12 @@ x509.genkey
 
 # Documentation toolchain
 sphinx_*/
+.scratch/
+
+# Saigo build outputs
+out/
+out-test/
+dist/
+build.log
+clang-prebuilts/
+ak3/
