@@ -835,6 +835,15 @@ asmlinkage __visible void __init __no_sanitize_address start_kernel(void)
 	boot_cpu_init();
 	page_address_init();
 	pr_notice("%s", linux_banner);
+	/* Saigo: boot banner */
+	pr_notice("\n"
+		"  ____        _             \n"
+		" / ___|  __ _(_) __ _  ___  \n"
+		" \\___ \\ / _` | |/ _` |/ _ \\ \n"
+		"  ___) | (_| | | (_| | (_) |\n"
+		" |____/ \\__,_|_|\\__, |\\___/ \n"
+		"                |___/       \n"
+		" Saigo GKI | BORE | BBRv3 | SukiSU-Nova | by Muchyutaka\n");
 	early_security_init();
 	setup_arch(&command_line);
 	setup_boot_config(command_line);

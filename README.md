@@ -1,150 +1,100 @@
-# How do I submit patches to Android Common Kernels
-
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-not a persuasive case.
-
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
-
-# Common Kernel patch requirements
-
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
-
-Additional requirements are listed below based on patch type
-
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
-
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - Example:
-        - if the upstream commit message is
 ```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+  ____        _
+ / ___|  __ _(_) __ _  ___
+ \___ \ / _` | |/ _` |/ _ \
+  ___) | (_| | | (_| | (_) |
+ |____/ \__,_|_|\__, |\___/
+                |___/
 ```
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
+# Saigo GKI — android12-5.10
+
+[![Build Saigo GKI Kernel](https://github.com/Muchyutaka/Saigo-5.10/actions/workflows/build.yml/badge.svg)](https://github.com/Muchyutaka/Saigo-5.10/actions/workflows/build.yml)
+
+Custom Android Generic Kernel Image (GKI 2.0) based on the **android12-5.10**
+Android Common Kernel, at **Linux 5.10.276** — the final 5.10 LTS release.
+
 ```
-        BACKPORT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+uname -r  →  5.10.276-Saigo-Muchyutaka
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+## Features
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+| Area | What's inside |
+|---|---|
+| Scheduler | **BORE** (Burst-Oriented Response Enhancer) + **CASS** (Capacity Aware Superset Scheduler) + **SchedHorizon** cpufreq governor (boost/kungfu/util/wake-boost), prefer-silver |
+| Networking | **BBRv3** (KMI-safe 5.10 port, default congestion control) + BBRplus, Westwood, HTCP, BIC; WireGuard |
+| Root | **SukiSU-Nova** built-in (`CONFIG_KSU=y`) with **KPM** support — use the [official Nova manager](https://github.com/SukiSU-Nova/SukiSU-Nova/releases). Nova's hiding stack (mount/selinux/uts/avc/cpu spoof) is managed from the app's Kernel Extension Center |
+| Toolchain | AOSP **clang-r574158 (clang 21.0.0)** by default; r584948 / r614150 selectable in CI |
+| Optimization | **ThinLTO + Polly + -O3**, CFI, Shadow Call Stack, RCU lazy, TEO + NAP idle governors, **SSG** I/O scheduler (default), Boeffla wakelock blocker, WQ power-efficient, DAMON sysfs, tuned anon/clean watermarks |
+| KMI | android12 **KMI 9** preserved — BORE uses `ANDROID_KABI` reserved padding; vendor modules keep loading (release string is ignored for CRC'd modules) |
+| Installer | AnyKernel3 zip with a cool ASCII banner; kernel-only swap, GKI ramdisk untouched |
+| Extras | Boot-time ASCII logo in dmesg, exFAT, DAMON monitoring, ADIOS/BFQ/Kyber I/O schedulers available |
 
-        This is the detailed description of the important patch
+> Kernel-side SUSFS is intentionally **not** patched in (its enable patch
+> targets tiann/KernelSU, not Nova). Nova's built-in hiding extensions cover
+> the same ground and are configured from the manager.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
+## Building
 
-        This is the detailed description of the important patch
+### GitHub Actions (recommended)
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+1. Push this repo to GitHub (or use this one).
+2. **Actions → "Build Saigo GKI Kernel" → Run workflow**.
+   - `clang_version`: `r574158` (default, clang 21) — bump to `r584948`/`r614150` if you want newer.
+   - `lto`: `thin` (default) / `full` / `none`.
+   - `polly`: on by default.
+   - `create_release`: publish a GitHub Release with the zip.
+3. Download the `Saigo-5.10.276-Saigo-Muchyutaka-AnyKernel3` artifact.
 
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+Pushes to `main` and `v*` tags also trigger builds; tags publish releases.
 
+### Locally
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+```sh
+# AOSP clang r574158 in PATH (or CLANG_PATH=/path/to/clang-r574158/bin)
+sudo apt install bc bison build-essential cpio flex kmod libelf-dev libssl-dev lz4 python3 zip
+scripts/saigo/build.sh
 ```
 
-## Requirements for Android-specific patches: `ANDROID:`
+Outputs `out/arch/arm64/boot/Image{,.lz4}` and `dist/Saigo-*-AnyKernel3-local.zip`.
 
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
+## Flashing
+
+1. **Back up your stock boot image first.**
+2. Flash the AnyKernel3 zip with **KernelFlasher / Horizon Kernel Flasher / TWRP**
+   on a GKI 2.0 device running an **android12-5.10** kernel.
+3. Reboot, install the **SukiSU-Nova manager APK**, grant root, enjoy.
+
+The installer prints the Saigo ASCII banner, swaps only the kernel inside
+`boot` (A/B slots auto-detected), and leaves the GKI ramdisk, vendor_boot and
+vbmeta handling to AnyKernel3's defaults.
+
+## Repo layout (Saigo-specific)
+
 ```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+.github/workflows/build.yml   CI: clang fetch → defconfig → build → AK3 zip → release
+anykernel/anykernel.sh        installer script + ASCII banner (overlaid onto AnyKernel3)
+drivers/kernelsu/             vendored SukiSU-Nova (see SAIGO-VENDOR.md)
+scripts/saigo/build.sh        local build mirroring CI
+init/main.c                   boot ASCII banner
+arch/arm64/configs/gki_defconfig   all Saigo tuning lives here
+ANDROID_KERNEL_PATCHES.md     upstream ACK patch-submission guide
 ```
 
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
+## Credits
 
+- Google / AOSP — Android Common Kernel & clang prebuilts
+- [firelzrd](https://github.com/firelzrd/bore-scheduler) — BORE scheduler
+- [kerneltoast](https://github.com/kerneltoast) — CASS scheduler
+- SchedHorizon authors — horizon cpufreq governor
+- Google BBR team — BBRv3 (5.10 KMI-safe port)
+- [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) (ShirkNeko & contributors) — kernel root + KPM
+- [osm0sis](https://github.com/osm0sis/AnyKernel3) — AnyKernel3
+- AnyaKernel staging — base tuning this fork builds on
+
+## Disclaimer
+
+Flash at your own risk. This kernel modifies scheduling, memory and network
+behavior and ships kernel-level root. Keep a stock boot backup. Not affiliated
+with Google or the Android Open Source Project.
