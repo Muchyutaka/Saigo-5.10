@@ -21,7 +21,7 @@ Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 - **Kernel:** Linux 5.10.276, Android 12 GKI, KMI 9
 - **Toolchain:** AOSP Clang 21, ThinLTO, Polly, `-O3`
 - **Root & System:** SukiSU-Nova, SUSFS, NoMount
-- **Flashing:** Can be installed using any custom recovery or kernel flasher that supports AnyKernel3 ZIPs.
+
 
 ### Additions
 
