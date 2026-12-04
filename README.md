@@ -41,7 +41,7 @@ uname -r  →  5.10.276-Saigo-Muchyutaka
 
 1. Push this repo to GitHub (or use this one).
 2. **Actions → "Build Saigo GKI Kernel" → Run workflow**.
-   - `clang_version`: `r574158` (default, clang 21) — bump to `r584948`/`r614150` if you want newer.
+   - `clang_version`: `r574158` (default, clang 21.0.0 — fetched from its pinned AOSP commit) — `r547379` (clang 20, safest), or newer `r584948`/`r614150`/`r639965`.
    - `lto`: `thin` (default) / `full` / `none`.
    - `polly`: on by default.
    - `create_release`: publish a GitHub Release with the zip.
