@@ -782,23 +782,27 @@ endif
 
 ifdef CONFIG_LLVM_POLLY
 ifeq ($(call cc-option-yn, -mllvm -polly),y)
-KBUILD_CFLAGS	+= -mllvm -polly \
-		   -mllvm -polly-run-inliner \
-		   -mllvm -polly-ast-use-context \
-		   -mllvm -polly-detect-keep-going \
-		   -mllvm -polly-invariant-load-hoisting \
-		   -mllvm -polly-vectorizer=stripmine
+KBUILD_CFLAGS	+= -mllvm -polly
+# Probe every tuning flag individually: LLVM renames/removes Polly options
+# between releases (clang 21 dropped polly-run-inliner, polly-reschedule,
+# polly-omp-backend, polly-scheduling, ...). Unsupported flags are skipped
+# instead of breaking the build with "Unknown command line argument".
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-run-inliner,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-ast-use-context,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-detect-keep-going,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-invariant-load-hoisting,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-vectorizer=stripmine,)
 
 ifeq ($(shell test $(CONFIG_CLANG_VERSION) -gt 130000; echo $$?),0)
-KBUILD_CFLAGS	+= -mllvm -polly-loopfusion-greedy=1 \
-		   -mllvm -polly-reschedule=1 \
-		   -mllvm -polly-postopts=1 \
-		   -mllvm -polly-num-threads=0 \
-		   -mllvm -polly-omp-backend=LLVM \
-		   -mllvm -polly-scheduling=dynamic \
-		   -mllvm -polly-scheduling-chunksize=1
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-loopfusion-greedy=1,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-reschedule=1,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-postopts=1,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-num-threads=0,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-omp-backend=LLVM,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-scheduling=dynamic,)
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-scheduling-chunksize=1,)
 else
-KBUILD_CFLAGS	+= -mllvm -polly-opt-fusion=max
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-opt-fusion=max,)
 endif
 
 # Polly may optimise loops with dead paths beyound what the linker
@@ -806,7 +810,7 @@ endif
 # so we tell Polly to perfom proven DCE on the loops it optimises
 # in order to preserve the overall effect of the linker's DCE.
 ifdef CONFIG_LD_DEAD_CODE_DATA_ELIMINATION
-KBUILD_CFLAGS	+= -mllvm -polly-run-dce
+KBUILD_CFLAGS	+= $(call cc-option,-mllvm -polly-run-dce,)
 endif
 endif
 endif

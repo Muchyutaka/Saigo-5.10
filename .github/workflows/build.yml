@@ -240,6 +240,19 @@ jobs:
             out/.config
           if-no-files-found: error
 
+      - name: Surface build errors (on failure)
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            grep -nE "error:|Error [0-9]+|fatal error|Unknown command line argument|unsupported argument" build.log \
+              | head -n 25 \
+              | while IFS= read -r line; do
+                  line="${line//%/%25}"
+                  line="${line//$'\r'/%0D}"
+                  echo "::error::${line}"
+                done
+          fi
+
       - name: Upload build log (on failure)
         if: failure()
         uses: actions/upload-artifact@v4
