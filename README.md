@@ -18,7 +18,7 @@ Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 
 ## Features
 
-- **Kernel:** Linux 5.10.276, Android 12 GKI, KMI 9
+- **Kernel:** Linux 5.10.276 (EOL), Android 12 GKI, KMI 9
 - **Toolchain:** AOSP Clang 21, ThinLTO, Polly, `-O3`
 - **Root & System:** SukiSU-Nova, SUSFS, NoMount
 
