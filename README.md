@@ -36,7 +36,7 @@ Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 <details open>
 <summary><b>Q: Is this a personal project?</b></summary>
 <br>
-Yes. It's my own kernel, with tweaks that I daily drive.
+Yes. It's a fork with tweaks that I daily drive.
 </details>
 
 <details open>
