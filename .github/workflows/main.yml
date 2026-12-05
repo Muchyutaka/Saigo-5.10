@@ -75,6 +75,8 @@ jobs:
           else
             echo "POLLY=true" >> "$GITHUB_ENV"
           fi
+          # Artifact names must identify the exact source that produced them.
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
       - name: Free up disk space
         run: |
@@ -199,6 +201,19 @@ jobs:
           echo "== Built images =="
           ls -lh "$OUT_DIR/arch/arm64/boot/Image" "$OUT_DIR/arch/arm64/boot/Image.lz4"
 
+      - name: Record kernel module ABI string
+        run: |
+          set -euo pipefail
+          # Keep the exact vermagic the module loader will enforce, so vendor
+          # module compatibility can be checked without rebuilding locally.
+          # grep -m1 closes the pipe early; disable pipefail for this one call.
+          set +o pipefail
+          strings "$OUT_DIR/arch/arm64/boot/Image" \
+            | grep -m1 -E 'mod_unload.*modversions' > vermagic.txt
+          set -o pipefail
+          [ -s vermagic.txt ] || { echo "::error::vermagic not found in Image"; exit 1; }
+          echo "Kernel vermagic: $(cat vermagic.txt)"
+
       - name: Package AnyKernel3 zip
         run: |
           set -euo pipefail
@@ -214,7 +229,7 @@ jobs:
             echo "Commit: $(git rev-parse --short HEAD)"
           } > ak3/buildinfo.txt
 
-          ZIP="Saigo-${KERNEL_RELEASE}-AnyKernel3-r${{ github.run_number }}.zip"
+          ZIP="Saigo-${KERNEL_RELEASE}-${SHORT_SHA}-AnyKernel3-r${{ github.run_number }}.zip"
           (cd ak3 && zip -r9 "../$ZIP" . -x '*.git*')
           echo "AK3_ZIP=$ZIP" >> "$GITHUB_ENV"
           ls -lh "$ZIP"
@@ -222,7 +237,7 @@ jobs:
       - name: Upload AnyKernel3 zip
         uses: actions/upload-artifact@v4
         with:
-          name: Saigo-${{ env.KERNEL_RELEASE }}-AnyKernel3
+          name: Saigo-${{ env.KERNEL_RELEASE }}-${{ env.SHORT_SHA }}-r${{ github.run_number }}-AnyKernel3
           path: ${{ env.AK3_ZIP }}
           compression-level: 0
           if-no-files-found: error
@@ -230,12 +245,17 @@ jobs:
       - name: Upload raw kernel files
         uses: actions/upload-artifact@v4
         with:
-          name: Saigo-${{ env.KERNEL_RELEASE }}-kernel-files
+          name: Saigo-${{ env.KERNEL_RELEASE }}-${{ env.SHORT_SHA }}-r${{ github.run_number }}-kernel-files
+          # upload-artifact@v4 skips dotfiles unless include-hidden-files is set;
+          # without this out/.config was silently missing from the artifact.
+          include-hidden-files: true
           path: |
             out/arch/arm64/boot/Image
             out/arch/arm64/boot/Image.lz4
             out/System.map
             out/.config
+            build.log
+            vermagic.txt
           if-no-files-found: error
 
       - name: Surface build errors (on failure)
@@ -256,6 +276,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
+          include-hidden-files: true
           path: |
             build.log
             out/.config
@@ -267,6 +288,7 @@ jobs:
             echo "## Saigo build"
             echo ""
             echo "- release: \`$KERNEL_RELEASE\`"
+            echo "- commit: \`$SHORT_SHA\` (run #${{ github.run_number }})"
             echo "- base: android12-5.10 (KMI 9), 5.10.276"
             echo "- toolchain: $CLANG_FULL_VERSION"
             echo "- LTO/Polly: $LTO_MODE / $POLLY"
