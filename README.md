@@ -36,7 +36,7 @@ Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 - Release builds are compiled **without** KASAN/KFENCE/UBSAN panics and
   allocator-warming options; merge `arch/arm64/configs/saigo_debug.config` if you
   need the instrumentation back.
-- cpufreq governor knobs: `/sys/devices/system/cpu/cpufreq/policy*/schedhorizon/`
+- cpufreq governor knobs: `/sys/devices/system/cpu/cpufreq/schedhorizon/`
   (`efficient_freq`, `up_delay`, `rate_limit_us`).
 - scheduler: `/proc/sys/kernel/sched_bore`, `sched_burst_*`.
 - memory: `/proc/sys/vm/{anon_min_ratio,clean_low_ratio,clean_min_ratio}`.

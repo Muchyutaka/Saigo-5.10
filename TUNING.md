@@ -42,7 +42,9 @@ ignored.  `CONFIG_SECURITYFS` (selected by `CONFIG_SECURITY_SAFESETID`) and
 
 ## 2. SchedHorizon (`schedhorizon` cpufreq governor)
 
-Path: `/sys/devices/system/cpu/cpufreq/policy<N>/schedhorizon/`
+Path: `/sys/devices/system/cpu/cpufreq/schedhorizon/` (a shared tunables object;
+some platform drivers expose a per-cluster copy as
+`/sys/devices/system/cpu/cpufreq/policy<N>/schedhorizon/` instead).
 
 | File | Meaning |
 |:--|:--|
@@ -50,10 +52,10 @@ Path: `/sys/devices/system/cpu/cpufreq/policy<N>/schedhorizon/`
 | `up_delay` | per-step delay in ms before the next step is unlocked |
 | `rate_limit_us` | minimum interval between two frequency updates |
 
-Example (little cluster):
+Example:
 
 ```sh
-G=/sys/devices/system/cpu/cpufreq/policy0/schedhorizon
+G=/sys/devices/system/cpu/cpufreq/schedhorizon
 echo "300000 576000 1017600" > $G/efficient_freq
 echo "0 40 80"                > $G/up_delay
 ```
