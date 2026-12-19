@@ -74,7 +74,7 @@ jobs:
 
     steps:
       - name: Checkout kernel source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -99,6 +99,7 @@ jobs:
           else
             echo "DEBUG_CONFIG=false" >> "$GITHUB_ENV"
           fi
+          mkdir -p "$CCACHE_DIR"
 
       - name: Free up disk space
         run: |
@@ -116,7 +117,7 @@ jobs:
             python-is-python3 unzip zip zlib1g-dev
 
       - name: Cache ccache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ env.CLANG_VERSION }}-${{ env.LTO_MODE }}-debug${{ inputs.debug }}-${{ github.ref_name }}-${{ github.run_id }}
@@ -126,7 +127,7 @@ jobs:
 
       - name: Cache AOSP clang
         id: clang-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: clang-prebuilts
           key: aosp-clang-${{ env.CLANG_BRANCH }}-${{ env.CLANG_VERSION }}-v1
@@ -223,9 +224,12 @@ jobs:
             CONFIG_SCHED_BORE CONFIG_SCHED_CASS
             CONFIG_CPU_FREQ_GOV_SCHEDHORIZON CONFIG_MQ_IOSCHED_SSG
             CONFIG_BOEFFLA_WL_BLOCKER CONFIG_TCP_CONG_BBR CONFIG_DEFAULT_BBR
-            CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3 CONFIG_LLVM_POLLY
+            CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE_O3
             CONFIG_DAMON CONFIG_DAMON_RECLAIM CONFIG_RCU_LAZY
           )
+          if [ "$POLLY" = "true" ]; then
+            required+=(CONFIG_LLVM_POLLY)
+          fi
           for opt in "${required[@]}"; do
             grep -q "^$opt=y" "$OUT_DIR/.config" \
               || { echo "::error::$opt dropped by olddefconfig"; exit 1; }
@@ -288,7 +292,7 @@ jobs:
           ls -lh "$ZIP"
 
       - name: Upload AnyKernel3 zip
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Saigo-${{ env.KERNEL_RELEASE }}-AnyKernel3
           path: |
@@ -298,7 +302,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload raw kernel files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Saigo-${{ env.KERNEL_RELEASE }}-kernel-files
           path: |
@@ -323,7 +327,7 @@ jobs:
 
       - name: Upload build log (on failure)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-log
           path: |
