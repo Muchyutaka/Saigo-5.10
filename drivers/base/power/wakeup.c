@@ -17,6 +17,8 @@
 #include <linux/pm_wakeirq.h>
 #include <linux/irq.h>
 #include <linux/irqdesc.h>
+#include <linux/rcupdate.h>
+#include <linux/string.h>
 #include <linux/wakeup_reason.h>
 #include <trace/events/power.h>
 
@@ -35,7 +37,7 @@ suspend_state_t pm_suspend_target_state;
 #ifdef CONFIG_BOEFFLA_WL_BLOCKER
 #include "boeffla_wl_blocker.h"
 
-char list_wl_search[LENGTH_LIST_WL_SEARCH] = {0};
+struct boeffla_wl_list __rcu *boeffla_wl_list;
 bool wl_blocker_active = false;
 bool wl_blocker_debug = false;
 
@@ -623,53 +625,63 @@ static void wakeup_source_activate(struct wakeup_source *ws)
 }
 
 #ifdef CONFIG_BOEFFLA_WL_BLOCKER
-// AP: Function to check if a wakelock is on the wakelock blocker list
+/*
+ * Function to check if a wakelock is on the wakelock blocker list.
+ *
+ * Blocked wakelocks are listed as ';'-separated names, so match whole entries
+ * (";name;").  Plain strstr() would also match names that merely contain a
+ * blocked one (e.g. blocking "wlan" would kill "wlan_wow_wl").
+ */
 static bool check_for_block(struct wakeup_source *ws)
 {
-	char wakelock_name[52] = {0};
-	int length;
+	struct boeffla_wl_list *list;
+	char wakelock_name[64];
+	size_t length;
+	bool blocked;
+
+	// only if ws structure is valid
+	if (unlikely(!ws))
+		return false;
 
 	// if debug mode on, print every wakelock requested
 	if (wl_blocker_debug)
-		printk("Boeffla WL blocker: %s requested\n", ws->name);
+		pr_info("Boeffla WL blocker: %s requested\n", ws->name);
 
 	// if there is no list of wakelocks to be blocked, exit without futher checking
-	if (!wl_blocker_active)
+	if (!READ_ONCE(wl_blocker_active))
 		return false;
 
-	// only if ws structure is valid
-	if (ws)
-	{
-		// wake lock names handled have maximum length=50 and minimum=1
-		length = strlen(ws->name);
-		if ((length > 50) || (length < 1))
-			return false;
+	// wake lock names handled have maximum length=50 and minimum=1
+	length = strlen(ws->name);
+	if ((length > 50) || (length < 1))
+		return false;
 
-		// check if wakelock is in wake lock list to be blocked
-		sprintf(wakelock_name, "%s", ws->name);
+	// check if wakelock is in wake lock list to be blocked
+	snprintf(wakelock_name, sizeof(wakelock_name), ";%s;", ws->name);
 
-		if (!strstr(list_wl_search, wakelock_name))
-			return false;
+	rcu_read_lock();
+	list = rcu_dereference(boeffla_wl_list);
+	blocked = list && strnstr(list->text, wakelock_name,
+				  sizeof(list->text));
+	rcu_read_unlock();
 
-		// wake lock is in list, print it if debug mode on
+	if (!blocked)
+		return false;
+
+	// wake lock is in list, print it if debug mode on
+	if (wl_blocker_debug)
+		pr_info("Boeffla WL blocker: %s blocked\n", ws->name);
+
+	// if it is currently active, deactivate it immediately + log in debug mode
+	if (ws->active) {
+		wakeup_source_deactivate(ws);
+
 		if (wl_blocker_debug)
-			printk("Boeffla WL blocker: %s blocked\n", ws->name);
-
-		// if it is currently active, deactivate it immediately + log in debug mode
-		if (ws->active)
-		{
-			wakeup_source_deactivate(ws);
-
-			if (wl_blocker_debug)
-				printk("Boeffla WL blocker: %s killed\n", ws->name);
-		}
-
-		// finally block it
-		return true;
+			pr_info("Boeffla WL blocker: %s killed\n", ws->name);
 	}
 
-	// there was no valid ws structure, do not block by default
-	return false;
+	// finally block it
+	return true;
 }
 #endif
 

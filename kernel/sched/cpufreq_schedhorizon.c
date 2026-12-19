@@ -4,27 +4,42 @@
  *
  * Copyright (C) 2016, Intel Corporation
  * Author: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+ *
+ * SchedHorizon extension: a stepped "efficient frequency" limiter that keeps
+ * the CPU at a configured step until the requested frequency has stayed above
+ * it for at least up_delay[step] milliseconds.  Without any configured step the
+ * governor behaves exactly like schedutil.
  */
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include "sched.h"
 
+#include <linux/limits.h>
+#include <linux/math64.h>
 #include <linux/sched/cpufreq.h>
 #include <trace/events/power.h>
 #include <trace/hooks/sched.h>
 
-static unsigned int default_efficient_freq[] = {0};
-static u64 default_up_delay[] = {0};
+/* Maximum number of efficient-frequency steps that may be configured. */
+#define SCHEDHORIZON_MAX_STEPS		16
+/* Sanity limit for a single up_delay entry (milliseconds). */
+#define SCHEDHORIZON_MAX_DELAY_MS	60000
 
 struct sugov_tunables {
 	struct gov_attr_set	attr_set;
 	unsigned int		rate_limit_us;
-	unsigned int 		*efficient_freq;
-	int 			    nefficient_freq;
-	u64 			    *up_delay;
-	int 			    nup_delay;
-	int 			    current_step;
+
+	/*
+	 * Protects the step tables below.  They are written from sysfs and read
+	 * from the (IRQ-disabled) scheduler update path, so a raw spinlock is
+	 * the cheapest way to keep both sides consistent.
+	 */
+	raw_spinlock_t		lock;
+	unsigned int		nsteps;
+	unsigned int		efficient_freq[SCHEDHORIZON_MAX_STEPS];
+	unsigned int		nup_delay;
+	u64			up_delay[SCHEDHORIZON_MAX_STEPS];
 };
 
 struct sugov_policy {
@@ -38,7 +53,10 @@ struct sugov_policy {
 	s64			freq_update_delay_ns;
 	unsigned int		next_freq;
 	unsigned int		cached_raw_freq;
-	u64	 		first_hp_request_time;
+
+	/* SchedHorizon step state (per policy, not per tunables) */
+	unsigned int		current_step;
+	u64			first_hp_request_time;
 
 	/* The next fields are only needed if fast switch cannot be used: */
 	struct			irq_work irq_work;
@@ -70,51 +88,89 @@ struct sugov_cpu {
 
 static DEFINE_PER_CPU(struct sugov_cpu, sugov_cpu);
 
-static inline int match_nearest_efficient_step(int freq, int maxstep, int *freq_table)
+static inline int match_nearest_efficient_step(unsigned int freq,
+					       unsigned int nsteps,
+					       const unsigned int *freq_table)
 {
-	int i;
+	unsigned int i;
 
-	for (i=0; i<maxstep; i++) {
+	/*
+	 * Find the lowest step that is greater than or equal to @freq.  The
+	 * table is validated to be non-empty and sorted ascending, so the
+	 * result is always a valid index (the old version could return
+	 * @nsteps and index one entry past the end of the table).
+	 */
+	for (i = 1; i < nsteps; i++) {
 		if (freq_table[i] >= freq)
 			break;
 	}
 
-	return i;
+	return min(i, nsteps - 1);
 }
 
-static inline void do_freq_limit(struct sugov_policy *sg_policy, unsigned int *freq, u64 time)
+static void do_freq_limit(struct sugov_policy *sg_policy, unsigned int *freq,
+			  u64 time)
 {
-	if (*freq > sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step] && !sg_policy->first_hp_request_time) {
-		/* First request */
-		*freq = sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step];
-		sg_policy->first_hp_request_time = time;
+	struct sugov_tunables *tunables = sg_policy->tunables;
+	unsigned long flags;
+	unsigned int nsteps, step, cap;
+	u64 delay;
+
+	/*
+	 * Nothing configured: stay out of the way and behave like schedutil.
+	 * This makes the governor safe to enable before userspace has written
+	 * the step table (the previous code would request a frequency of 0 Hz
+	 * in that case).
+	 */
+	if (!READ_ONCE(tunables->nsteps))
 		return;
+
+	raw_spin_lock_irqsave(&tunables->lock, flags);
+
+	nsteps = tunables->nsteps;
+	if (unlikely(!nsteps))
+		goto out_unlock;
+
+	step = min(sg_policy->current_step, nsteps - 1);
+
+	cap = tunables->efficient_freq[step];
+	/* up_delay may be shorter than the step table: reuse the last entry. */
+	delay = tunables->nup_delay ?
+		tunables->up_delay[min(step, tunables->nup_delay - 1)] : 0;
+
+	if (*freq > cap) {
+		if (!sg_policy->first_hp_request_time) {
+			/* First request above the current step: limit it. */
+			*freq = cap;
+			sg_policy->first_hp_request_time = time;
+			goto out_unlock;
+		}
+
+		if (time - sg_policy->first_hp_request_time < delay) {
+			/* Still within the unlock delay: keep limiting. */
+			*freq = cap;
+			goto out_unlock;
+		}
+
+		if (step + 1 < nsteps) {
+			/* Delay expired: unlock the next step. */
+			step++;
+			sg_policy->current_step = step;
+			sg_policy->first_hp_request_time = time;
+			if (*freq > tunables->efficient_freq[step])
+				*freq = tunables->efficient_freq[step];
+		}
+		goto out_unlock;
 	}
-	
-	if (*freq < sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step]) {
-		/* It's already under current efficient frequency */
-		/* Goto a lower one */
-		sg_policy->tunables->current_step = match_nearest_efficient_step(*freq, sg_policy->tunables->nefficient_freq, sg_policy->tunables->efficient_freq);
-		sg_policy->first_hp_request_time = 0;
-		return;
-	} 
-	
-	if ((sg_policy->first_hp_request_time 
-		&& time < sg_policy->first_hp_request_time + sg_policy->tunables->up_delay[sg_policy->tunables->current_step])){
-		/* Restrict it */
-		*freq = sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step];
-		return;
-	} 
-	
-	if (sg_policy->tunables->current_step + 1 <= sg_policy->tunables->nefficient_freq - 1
-			&& sg_policy->tunables->current_step + 1 <= sg_policy->tunables->nup_delay - 1) {
-		/* Unlock a higher efficient frequency */
-		sg_policy->tunables->current_step++;
-		sg_policy->first_hp_request_time = time;
-		if (*freq > sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step])
-			*freq = sg_policy->tunables->efficient_freq[sg_policy->tunables->current_step];
-		return;
-	}
+
+	/* Already at or below the current step: go to a lower one if allowed. */
+	sg_policy->current_step =
+		match_nearest_efficient_step(*freq, nsteps,
+					     tunables->efficient_freq);
+	sg_policy->first_hp_request_time = 0;
+
+out_unlock:
+	raw_spin_unlock_irqrestore(&tunables->lock, flags);
 }
 
 /************************ Governor internals ***********************/
@@ -506,76 +562,85 @@ static void sugov_irq_work(struct irq_work *irq_work)
 	kthread_queue_work(&sg_policy->worker, &sg_policy->work);
 }
 
-static unsigned int *resolve_data_freq (const char *buf, int *num_ret,size_t count)
+/*
+ * Parse a list of unsigned integers from a sysfs write.  Both the number of
+ * entries and their values are validated so that the tables can be indexed
+ * safely from the scheduler update path.
+ *
+ * @allow_zero:          zero is a valid entry (used for delays)
+ * @require_ascending:   entries must be strictly ascending (used for freqs)
+ * @max:                 maximum accepted value
+ */
+static int schedhorizon_parse_u32_list(const char *buf, size_t count,
+				       unsigned int *out, unsigned int *nr_out,
+				       bool allow_zero, bool require_ascending,
+				       unsigned int max)
 {
-	const char *cp;
-	unsigned int *output;
-	int num = 1, i;
+	const char *p = buf, *end = buf + count;
+	unsigned int nr = 0;
 
-	cp = buf;
-	while ((cp = strpbrk(cp + 1, " ")))
-		num++;
+	while (p < end && *p) {
+		char tmp[16];
+		const char *start;
+		unsigned int val;
+		size_t len;
 
-	output = kmalloc(num * sizeof(unsigned int), GFP_KERNEL);
-
-	cp = buf;
-	i = 0;
-	while (i < num && cp-buf<count) {
-		if (sscanf(cp, "%u", &output[i++]) != 1)
-			goto err_kfree;
-
-		cp = strpbrk(cp, " ");
-		if (!cp)
+		/* Accept any whitespace or comma as a separator */
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' ||
+				   *p == '\r' || *p == ','))
+			p++;
+		if (p >= end || !*p)
 			break;
-		cp++;
+
+		start = p;
+		while (p < end && *p >= '0' && *p <= '9')
+			p++;
+
+		len = p - start;
+		if (!len || len >= sizeof(tmp))
+			return -EINVAL;
+
+		memcpy(tmp, start, len);
+		tmp[len] = '\0';
+
+		if (kstrtouint(tmp, 10, &val) || val > max)
+			return -EINVAL;
+		if (!val && !allow_zero)
+			return -EINVAL;
+		if (require_ascending && nr && out[nr - 1] >= val)
+			return -EINVAL;
+		if (nr >= SCHEDHORIZON_MAX_STEPS)
+			return -E2BIG;
+
+		out[nr++] = val;
+
+		/* A value must be followed by a separator or the end */
+		if (p < end && *p && *p != ' ' && *p != '\t' && *p != '\n' &&
+		    *p != '\r' && *p != ',')
+			return -EINVAL;
 	}
 
-	*num_ret = num;
-	return output;
-
-err_kfree:
-	kfree(output);
-	return NULL;
-
+	*nr_out = nr;
+	return 0;
 }
 
-static u64 *resolve_data_delay (const char *buf, int *num_ret,size_t count)
+static int schedhorizon_parse_delay_list(const char *buf, size_t count,
+					 u64 *out, unsigned int *nr_out)
 {
-	const char *cp;
-	u64 *output;
-	int num = 1, i;
-	pr_err("Started");
+	unsigned int vals[SCHEDHORIZON_MAX_STEPS];
+	unsigned int nr, i;
+	int ret;
 
-	cp = buf;
-	while ((cp = strpbrk(cp + 1, " ")))
-		num++;
+	ret = schedhorizon_parse_u32_list(buf, count, vals, &nr, true, false,
+					  SCHEDHORIZON_MAX_DELAY_MS);
+	if (ret)
+		return ret;
 
-	output = kzalloc(num * sizeof(u64), GFP_KERNEL);
-	
-	cp = buf;
-	i = 0;
-	pr_err("Before while");
-	while (i < num && cp-buf < count) {
-		if (sscanf(cp, "%llu", &output[i]) == 1) {
-			output[i] = output[i] * NSEC_PER_MSEC;
-			pr_info("Got: %llu", output[i]);
-			i++;
-		} else {
-			goto err_kfree;
-		}
-		cp = strpbrk(cp, " ");
-		if (!cp)
-			break;
-		cp++;
-	}
+	for (i = 0; i < nr; i++)
+		out[i] = (u64)vals[i] * NSEC_PER_MSEC;
 
-	*num_ret = num;
-	return output;
-
-err_kfree:
-	kfree(output);
-	return NULL;
-
+	*nr_out = nr;
+	return 0;
 }
 
 /************************** sysfs interface ************************/
@@ -616,13 +681,21 @@ rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count
 static ssize_t efficient_freq_show(struct gov_attr_set *attr_set, char *buf)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
-	int i;
+	unsigned long flags;
 	ssize_t ret = 0;
+	unsigned int i;
 
-	for (i = 0; i < tunables->nefficient_freq; i++)
-		ret += sprintf(buf + ret, "%llu%s", tunables->efficient_freq[i], " ");
+	raw_spin_lock_irqsave(&tunables->lock, flags);
+	for (i = 0; i < tunables->nsteps && ret < PAGE_SIZE - 12; i++)
+		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%u ",
+				 tunables->efficient_freq[i]);
+	raw_spin_unlock_irqrestore(&tunables->lock, flags);
 
-	sprintf(buf + ret - 1, "\n");
+	if (!ret)
+		return scnprintf(buf, PAGE_SIZE, "\n");
+
+	/* Replace the trailing space with a newline */
+	buf[ret - 1] = '\n';
 
 	return ret;
 }
@@ -630,55 +703,84 @@ static ssize_t efficient_freq_show(struct gov_attr_set *attr_set, char *buf)
 static ssize_t up_delay_show(struct gov_attr_set *attr_set, char *buf)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
-	int i;
+	unsigned long flags;
 	ssize_t ret = 0;
+	unsigned int i;
 
-	for (i = 0; i < tunables->nup_delay; i++)
-		ret += sprintf(buf + ret, "%u%s", tunables->up_delay[i] / NSEC_PER_MSEC, " ");
+	raw_spin_lock_irqsave(&tunables->lock, flags);
+	for (i = 0; i < tunables->nup_delay && ret < PAGE_SIZE - 12; i++)
+		ret += scnprintf(buf + ret, PAGE_SIZE - ret, "%llu ",
+				 div_u64(tunables->up_delay[i], NSEC_PER_MSEC));
+	raw_spin_unlock_irqrestore(&tunables->lock, flags);
 
-	sprintf(buf + ret - 1, "\n");
+	if (!ret)
+		return scnprintf(buf, PAGE_SIZE, "\n");
+
+	buf[ret - 1] = '\n';
 
 	return ret;
 }
 
+/*
+ * Restart the step state machine of every policy using these tunables so that
+ * a new configuration takes effect immediately.
+ */
+static void schedhorizon_reset_steps(struct gov_attr_set *attr_set)
+{
+	struct sugov_policy *sg_policy;
+
+	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook) {
+		WRITE_ONCE(sg_policy->current_step, 0);
+		sg_policy->first_hp_request_time = 0;
+	}
+}
+
 static ssize_t efficient_freq_store(struct gov_attr_set *attr_set,
-					const char *buf, size_t count)
+				    const char *buf, size_t count)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
-	int new_num;
-	unsigned int *new_efficient_freq = NULL, *old;
+	unsigned int freqs[SCHEDHORIZON_MAX_STEPS];
+	unsigned int nr = 0, i;
+	unsigned long flags;
+	int ret;
 
-	new_efficient_freq = resolve_data_freq(buf, &new_num, count);
+	ret = schedhorizon_parse_u32_list(buf, count, freqs, &nr, false, true,
+					  UINT_MAX);
+	if (ret)
+		return ret;
 
-	if (new_efficient_freq) {
-		old = tunables->efficient_freq;
-		tunables->efficient_freq = new_efficient_freq;
-		tunables->nefficient_freq = new_num;
-		tunables->current_step = 0;
-		if (old != default_efficient_freq)
-			kfree(old);
-	}
+	raw_spin_lock_irqsave(&tunables->lock, flags);
+	for (i = 0; i < nr; i++)
+		tunables->efficient_freq[i] = freqs[i];
+	/* Publish the entry count last */
+	tunables->nsteps = nr;
+	raw_spin_unlock_irqrestore(&tunables->lock, flags);
+
+	schedhorizon_reset_steps(attr_set);
 
 	return count;
 }
 
 static ssize_t up_delay_store(struct gov_attr_set *attr_set,
-					const char *buf, size_t count)
+			      const char *buf, size_t count)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
-	int new_num;
-	u64 *new_up_delay = NULL, *old;
+	u64 delays[SCHEDHORIZON_MAX_STEPS];
+	unsigned int nr = 0, i;
+	unsigned long flags;
+	int ret;
 
-	new_up_delay = resolve_data_delay(buf, &new_num, count);
+	ret = schedhorizon_parse_delay_list(buf, count, delays, &nr);
+	if (ret)
+		return ret;
 
-	if (new_up_delay) {
-		old = tunables->up_delay;
-		tunables->up_delay = new_up_delay;
-		tunables->nup_delay = new_num;
-		tunables->current_step = 0;
-		if (old != default_up_delay)
-			kfree(old);
-	}
+	raw_spin_lock_irqsave(&tunables->lock, flags);
+	for (i = 0; i < nr; i++)
+		tunables->up_delay[i] = delays[i];
+	tunables->nup_delay = nr;
+	raw_spin_unlock_irqrestore(&tunables->lock, flags);
+
+	schedhorizon_reset_steps(attr_set);
 
 	return count;
 }
@@ -799,6 +901,7 @@ static struct sugov_tunables *sugov_tunables_alloc(struct sugov_policy *sg_polic
 
 	tunables = kzalloc(sizeof(*tunables), GFP_KERNEL);
 	if (tunables) {
+		raw_spin_lock_init(&tunables->lock);
 		gov_attr_set_init(&tunables->attr_set, &sg_policy->tunables_hook);
 		if (!have_governor_per_policy())
 			global_tunables = tunables;
@@ -855,10 +958,12 @@ static int sugov_init(struct cpufreq_policy *policy)
 	}
 
 	tunables->rate_limit_us = cpufreq_policy_transition_delay_us(policy);
-	tunables->efficient_freq = default_efficient_freq;
-	tunables->nefficient_freq = ARRAY_SIZE(default_efficient_freq);
-	tunables->up_delay = default_up_delay;
-	tunables->nup_delay = ARRAY_SIZE(default_up_delay);
+	/*
+	 * No steps configured yet: the governor behaves like schedutil until
+	 * userspace writes an efficient frequency table.
+	 */
+	tunables->nsteps = 0;
+	tunables->nup_delay = 0;
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
@@ -923,6 +1028,8 @@ static int sugov_start(struct cpufreq_policy *policy)
 	sg_policy->work_in_progress		= false;
 	sg_policy->limits_changed		= false;
 	sg_policy->cached_raw_freq		= 0;
+	sg_policy->current_step			= 0;
+	sg_policy->first_hp_request_time	= 0;
 
 	sg_policy->need_freq_update = cpufreq_driver_test_flags(CPUFREQ_NEED_UPDATE_LIMITS);
 

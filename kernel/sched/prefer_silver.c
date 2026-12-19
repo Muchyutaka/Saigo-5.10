@@ -9,6 +9,7 @@
 #include <linux/topology.h>
 #include <linux/cpufreq.h>
 #include <linux/atomic.h>
+#include <linux/mutex.h>
 #include <linux/prefer_silver.h>
 #include "sched.h"
 
@@ -137,16 +138,8 @@ validate:
 	return true;
 }
 
-static bool ps_ensure_detected(void)
+static void ps_reset_counters(void)
 {
-	if (likely(atomic_read(&ps_detected)))
-		return !cpumask_empty(&ps_silver_online);
-
-	if (!detect_cluster_capacity()) {
-		atomic_inc(&ps_boot_miss);
-		return false;
-	}
-
 	atomic_set(&ps_hit_count,       0);
 	atomic_set(&ps_miss_count,      0);
 	atomic_set(&ps_miss_no_silver,  0);
@@ -154,17 +147,53 @@ static bool ps_ensure_detected(void)
 	atomic_set(&ps_miss_freq,       0);
 	atomic_set(&ps_miss_util,       0);
 	atomic_set(&ps_miss_task_heavy, 0);
+}
 
+static DEFINE_MUTEX(ps_detect_lock);
+
+/*
+ * Cluster capacities are fixed at boot, so detection only ever needs to run
+ * once.  It used to run lazily from the scheduler wake-up path, where two CPUs
+ * could write the global cpumasks concurrently and leave a torn mask behind
+ * (torn masks can contain CPUs >= nr_cpu_ids and crash cpu_rq() users).
+ */
+static bool ps_detect_once(void)
+{
+	bool ret;
+
+	mutex_lock(&ps_detect_lock);
+
+	if (atomic_read(&ps_detected)) {
+		ret = true;
+		goto out;
+	}
+
+	ret = detect_cluster_capacity();
+	if (!ret) {
+		atomic_inc(&ps_boot_miss);
+		goto out;
+	}
+
+	ps_reset_counters();
 	smp_wmb();
 	atomic_set(&ps_detected, 1);
 
-	pr_info("prefer_silver v7.9: ready cap=%lu/%lu mask=%*pbl online=%*pbl boot_miss=%d\n",
+	pr_info("prefer_silver: ready cap=%lu/%lu mask=%*pbl online=%*pbl boot_miss=%d\n",
 		ps_silver_cap, ps_gold_cap,
 		cpumask_pr_args(&ps_silver_mask),
 		cpumask_pr_args(&ps_silver_online),
 		atomic_read(&ps_boot_miss));
+out:
+	mutex_unlock(&ps_detect_lock);
+	return ret;
+}
 
-	return true;
+static inline bool ps_ensure_detected(void)
+{
+	if (likely(atomic_read(&ps_detected)))
+		return !cpumask_empty(&ps_silver_online);
+
+	return false;
 }
 
 static int ps_cpu_online_cb(unsigned int cpu)
@@ -454,13 +483,7 @@ DEFINE_SHOW_ATTRIBUTE(ps_stats);
 static ssize_t ps_reset_write(struct file *f, const char __user *buf,
 			      size_t count, loff_t *ppos)
 {
-	atomic_set(&ps_hit_count,       0);
-	atomic_set(&ps_miss_count,      0);
-	atomic_set(&ps_miss_no_silver,  0);
-	atomic_set(&ps_miss_affinity,   0);
-	atomic_set(&ps_miss_freq,       0);
-	atomic_set(&ps_miss_util,       0);
-	atomic_set(&ps_miss_task_heavy, 0);
+	ps_reset_counters();
 	pr_info("prefer_silver: counters reset\n");
 	return count;
 }
@@ -556,8 +579,11 @@ int __init prefer_silver_init(void)
 
 	prefer_silver_debugfs_init();
 
-	pr_info("prefer_silver v1.0: init OK | enabled=%d\n",
-		sysctl_prefer_silver);
+	/* Capacities are final by now, so run the one and only detection. */
+	if (!ps_detect_once())
+		pr_info("prefer_silver: no heterogeneous clusters, feature idle\n");
+
+	pr_info("prefer_silver: init OK | enabled=%d\n", sysctl_prefer_silver);
 
 	return 0;
 }

@@ -17,6 +17,13 @@
 /*
  * Change log:
  *
+ * 1.2.0
+ *   - Publish the blocker list through RCU instead of rewriting a global
+ *     buffer while the (atomic) wakelock path may be reading it
+ *   - Match whole ';'-separated entries instead of substring matches, and
+ *     size the name buffer correctly (a 50 char name used to overflow it)
+ *   - Reject list writes that would overflow the list buffers by one byte
+ *
  * 1.1.0 (01.09.2017)
  *   - By default, the following wakelocks are blocked in an own list
  *     qcom_rx_wakelock, wlan, wlan_wow_wl, wlan_extscan_wl, NETLINK
@@ -34,7 +41,11 @@
 #include <linux/sysfs.h>
 #include <linux/device.h>
 #include <linux/miscdevice.h>
+#include <linux/mutex.h>
 #include <linux/printk.h>
+#include <linux/rcupdate.h>
+#include <linux/slab.h>
+#include <linux/string.h>
 #include "boeffla_wl_blocker.h"
 
 
@@ -42,28 +53,46 @@
 // Variables
 /*****************************************/
 
-char list_wl[LENGTH_LIST_WL] = {0};
-char list_wl_default[LENGTH_LIST_WL_DEFAULT] = {0};
+static char list_wl[LENGTH_LIST_WL] = {0};
+static char list_wl_default[LENGTH_LIST_WL_DEFAULT] = {0};
 
-extern char list_wl_search[LENGTH_LIST_WL_SEARCH];
-extern bool wl_blocker_active;
-extern bool wl_blocker_debug;
+/* Serializes list updates (sysfs stores and init) */
+static DEFINE_MUTEX(wl_list_lock);
 
 
 /*****************************************/
 // internal functions
 /*****************************************/
 
-static void build_search_string(const char *list1, const char *list2)
+/*
+ * Build a new blocker string from the default and user lists and publish it.
+ * Readers only ever see a fully formed string, and the old one is freed after
+ * an RCU grace period.
+ */
+static int publish_wl_list(void)
 {
-	// store wakelock list and search string (with semicolons added at start and end)
-	sprintf(list_wl_search, ";%s;%s;", list1, list2);
+	struct boeffla_wl_list *new, *old;
+	int len;
 
+	new = kzalloc(sizeof(*new), GFP_KERNEL);
+	if (!new)
+		return -ENOMEM;
+
+	len = scnprintf(new->text, sizeof(new->text), ";%s;%s;",
+			list_wl_default, list_wl);
+
+	mutex_lock(&wl_list_lock);
+	old = rcu_dereference_protected(boeffla_wl_list,
+					lockdep_is_held(&wl_list_lock));
+	rcu_assign_pointer(boeffla_wl_list, new);
 	// set flag if wakelock blocker should be active (for performance reasons)
-	if (strlen(list_wl_search) > 5)
-		wl_blocker_active = true;
-	else
-		wl_blocker_active = false;
+	WRITE_ONCE(wl_blocker_active, len > 5);
+	mutex_unlock(&wl_list_lock);
+
+	if (old)
+		kfree_rcu(old, rcu);
+
+	return 0;
 }
 
 
@@ -84,18 +113,17 @@ static ssize_t wakelock_blocker_show(struct device *dev, struct device_attribute
 static ssize_t wakelock_blocker_store(struct device * dev, struct device_attribute *attr,
 			     const char * buf, size_t n)
 {
-	int len = strcspn(buf, "\n");
+	size_t len = strcspn(buf, "\n");
 
-	// check if string is too long to be stored
-	if (len > LENGTH_LIST_WL)
+	// check if string is too long to be stored (leave room for the terminator)
+	if (len >= LENGTH_LIST_WL)
 		return -EINVAL;
 
 	// store user configured wakelock list and rebuild search string
-	strncpy(list_wl, buf, len);
+	memcpy(list_wl, buf, len);
 	list_wl[len] = '\0';
-	build_search_string(list_wl_default, list_wl);
 
-	return n;
+	return publish_wl_list() ?: n;
 }
 
 
@@ -112,30 +140,39 @@ static ssize_t wakelock_blocker_default_show(struct device *dev, struct device_a
 static ssize_t wakelock_blocker_default_store(struct device * dev, struct device_attribute *attr,
 			     const char * buf, size_t n)
 {
-	int len = strcspn(buf, "\n");
+	size_t len = strcspn(buf, "\n");
 
-	// check if string is too long to be stored
-	if (len > LENGTH_LIST_WL_DEFAULT)
+	// check if string is too long to be stored (leave room for the terminator)
+	if (len >= LENGTH_LIST_WL_DEFAULT)
 		return -EINVAL;
 
 	// store default, predefined wakelock list and rebuild search string
-	strncpy(list_wl_default, buf, len);
+	memcpy(list_wl_default, buf, len);
 	list_wl_default[len] = '\0';
-	build_search_string(list_wl_default, list_wl);
 
-	return n;
+	return publish_wl_list() ?: n;
 }
 
 
 // show debug information of driver internals
 static ssize_t debug_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
+	struct boeffla_wl_list *list;
+	ssize_t ret;
+
 	// return current debug status
-	return scnprintf(buf, PAGE_SIZE,
-			 "Debug status: %d\n\nUser list: %s\nDefault list: %s\n"
+	ret = scnprintf(buf, PAGE_SIZE,
+			"Debug status: %d\n\nUser list: %s\nDefault list: %s\n",
+			wl_blocker_debug, list_wl, list_wl_default);
+
+	rcu_read_lock();
+	list = rcu_dereference(boeffla_wl_list);
+	ret += scnprintf(buf + ret, PAGE_SIZE - ret,
 			 "Search list: %s\nActive: %d\n",
-			 wl_blocker_debug, list_wl, list_wl_default,
-			 list_wl_search, wl_blocker_active);
+			 list ? list->text : "", wl_blocker_active);
+	rcu_read_unlock();
+
+	return ret;
 }
 
 
@@ -219,17 +256,29 @@ static struct miscdevice boeffla_wl_blocker_control_device = {
 
 static int boeffla_wl_blocker_init(void)
 {
+	int ret;
+
 	// register boeffla wakelock blocker control device
-	misc_register(&boeffla_wl_blocker_control_device);
+	ret = misc_register(&boeffla_wl_blocker_control_device);
+	if (ret) {
+		pr_err("Boeffla WL blocker: failed to register control device (%d)\n",
+		       ret);
+		return ret;
+	}
+
 	if (sysfs_create_group(&boeffla_wl_blocker_control_device.this_device->kobj,
 				&boeffla_wl_blocker_control_group) < 0) {
-		printk("Boeffla WL blocker: failed to create sys fs object.\n");
+		pr_err("Boeffla WL blocker: failed to create sysfs object.\n");
+		misc_deregister(&boeffla_wl_blocker_control_device);
 		return 0;
 	}
 
 	// initialize default list
-	strcpy(list_wl_default, LIST_WL_DEFAULT);
-	build_search_string(list_wl_default, list_wl);
+	strscpy(list_wl_default, LIST_WL_DEFAULT, sizeof(list_wl_default));
+	ret = publish_wl_list();
+	if (ret)
+		pr_err("Boeffla WL blocker: failed to build blocker list (%d)\n",
+		       ret);
 
 	// Print debug info
 	printk("Boeffla WL blocker: driver version %s started\n", BOEFFLA_WL_BLOCKER_VERSION);

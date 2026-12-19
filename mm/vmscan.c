@@ -1197,7 +1197,16 @@ static unsigned int shrink_page_list(struct list_head *page_list,
 		if (!sc->may_unmap && page_mapped(page))
 			goto keep_locked;
 
-		if (sc->anon_below_min || sc->clean_below_min)
+		/*
+		 * Working set protection: only skip pages of the type that is
+		 * below its own hard limit.  Checking both flags here would
+		 * disable all LRU reclaim as soon as one of the two classes is
+		 * protected, which turns reclaimable memory pressure straight
+		 * into an OOM kill (see get_scan_count(), which already applies
+		 * the per-type check).
+		 */
+		if (page_is_file_lru(page) ? sc->clean_below_min
+					   : sc->anon_below_min)
 			goto keep_locked;
 
 		may_enter_fs = (sc->gfp_mask & __GFP_FS) ||
