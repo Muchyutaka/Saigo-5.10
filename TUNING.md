@@ -142,3 +142,15 @@ already did.
 * asserts that no sanitizer option sneaks into a release build;
 * publishes a `.sha256` next to the flashable zip and skips releases for
   instrumented builds.
+
+## If it does not boot
+
+1. Flash the **AnyKernel3 zip**, not the bare `Image.lz4` asset. The zip picks
+   the right partition and slot; a raw image written with `fastboot flash boot`
+   is unbootable on most A/B devices.
+2. Recover with your stock boot image (`fastboot flash boot stock_boot.img`, or
+   restore the backup you took first).
+3. If you can, pull the last kernel log before rebooting: in recovery copy
+   `/sys/fs/pstore/console-ramoops*` and `dmesg-ramoops*` off the device. That
+   shows what the kernel was doing when it died, which is what a "doesn't boot"
+   report needs to be fixable.

@@ -239,6 +239,16 @@ jobs:
               || { echo "::error::$opt dropped by olddefconfig"; exit 1; }
           done
 
+          # GKI ABI hygiene: per-task stack canaries leave the global
+          # __stack_chk_guard at 0, which prebuilt vendor modules (and their
+          # stack protector checks) were not built against.
+          for opt in CONFIG_STACKPROTECTOR_PER_TASK; do
+            if grep -q "^$opt=y" "$OUT_DIR/.config"; then
+              echo "::error::$opt must stay disabled (GKI ABI)"
+              exit 1
+            fi
+          done
+
           # Release kernels must not carry runtime instrumentation.
           if [ "$DEBUG_CONFIG" != "true" ]; then
             for opt in CONFIG_KASAN CONFIG_KFENCE CONFIG_UBSAN \
