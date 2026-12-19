@@ -5,8 +5,12 @@ name: Build Saigo GKI Kernel
 # just compiles and packages.
 
 on:
-  # Tagging a release builds and publishes it.
+  # Ordinary pushes build (and validate the config); tagging a release also
+  # publishes it.  Workflow_dispatch allows one-off builds with custom options.
   push:
+    branches:
+      - main
+      - 'arena/**'
     tags:
       - 'v*'
   workflow_dispatch:
