@@ -28,9 +28,9 @@ then the KASAN family.
 image stops matching the ABI the device's modules were built for. CI fails the
 build if it ever comes back.
 
-The defconfig still carries `CONFIG_SUSPEND_TO_IDLE` and `CONFIG_PM_RUNTIME`;
-neither symbol exists in this tree, so `olddefconfig` ignores them (they are
-left in place to keep the diff against upstream small).
+`CONFIG_SUSPEND_TO_IDLE` and `CONFIG_PM_RUNTIME` were dropped from the
+defconfig: neither symbol exists in this tree, so `olddefconfig` only ignored
+them, and keeping them made the defconfig audit fail.
 
 The `saigo_debug.config` fragment and the workflow's `debug` input are
 currently no-ops, since the shipped config already carries the instrumentation.
