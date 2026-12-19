@@ -33,9 +33,9 @@ Forked from [ip2na/anya-kernel](https://github.com/ip2na/anya-kernel)
 
 ## Tuning & debug
 
-- Release builds are compiled **without** KASAN/KFENCE/UBSAN panics and
-  allocator-warming options; merge `arch/arm64/configs/saigo_debug.config` if you
-  need the instrumentation back.
+- The shipped config follows AOSP's GKI config, instrumentation included
+  (KASAN/KFENCE/UBSAN). The de-instrumented performance config exists but is
+  not shipped: it did not boot on every device yet (see `TUNING.md`).
 - cpufreq governor knobs: `/sys/devices/system/cpu/cpufreq/schedhorizon/`
   (`efficient_freq`, `up_delay`, `rate_limit_us`).
 - scheduler: `/proc/sys/kernel/sched_bore`, `sched_burst_*`.

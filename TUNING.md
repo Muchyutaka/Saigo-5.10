@@ -6,39 +6,34 @@ non-obvious behaviour (and the fixes for it) lives.
 
 ---
 
-## 1. Release vs. instrumented builds
+## 1. Config: GKI parity, instrumentation on
 
-`arch/arm64/configs/gki_defconfig` now produces a **release** kernel.  It used
-to inherit the AOSP *debug* options, which is a poor fit for a daily driver:
+`arch/arm64/configs/gki_defconfig` tracks AOSP's `gki_defconfig` for everything
+that touches the ABI or the allocator, including KASAN/KFENCE/UBSAN,
+`PAGE_OWNER`, `INIT_ON_ALLOC_DEFAULT_ON`, `PANIC_ON_OOPS` and
+`# CONFIG_STACKPROTECTOR_PER_TASK is not set`.
 
-| Option | Effect while enabled |
-|:--|:--|
-| `CONFIG_KASAN` | ~2x slowdown on memory-heavy workloads, big memory overhead |
-| `CONFIG_UBSAN` + `CONFIG_UBSAN_TRAP` | any UB report becomes a kernel panic |
-| `CONFIG_KFENCE` | random allocation delays + sampling overhead |
-| `CONFIG_PAGE_OWNER` | bookkeeping on every page alloc/free |
-| `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` | zeroes every allocation (allocator hot path) |
-| `CONFIG_PANIC_ON_OOPS` | a single recoverable oops reboots the device |
+The sanitizer/allocator options were briefly switched off here for performance
+(`CONFIG_KASAN` alone is roughly a 2x hit on memory-heavy workloads, plus the
+`INIT_ON_ALLOC`/`PAGE_OWNER` bookkeeping). That image boot-looped on a Tecno
+Megapad 11 (MTK, Android 12 GKI) while the stock config boots on the same
+device, so instrumentation is back on until the actual cause is understood.
+Re-test candidates, one at a time: `CONFIG_INIT_ON_ALLOC_DEFAULT_ON` (vendor
+drivers that rely on zeroed allocations break when it is off), `PAGE_OWNER`,
+then the KASAN family.
 
-They are all off in the shipped config.  A single `olddefconfig` no longer
-silently re-enables anything, and the CI job fails the build if one of them
-comes back.
+`CONFIG_STACKPROTECTOR_PER_TASK` must stay disabled. With it enabled,
+`boot_init_stack_canary()` no longer initialises the exported
+`__stack_chk_guard` symbol that prebuilt vendor modules link against, i.e. the
+image stops matching the ABI the device's modules were built for. CI fails the
+build if it ever comes back.
 
-If you *want* the instrumentation (bring-up, debugging a crash), merge the debug
-fragment:
+The defconfig still carries `CONFIG_SUSPEND_TO_IDLE` and `CONFIG_PM_RUNTIME`;
+neither symbol exists in this tree, so `olddefconfig` ignores them (they are
+left in place to keep the diff against upstream small).
 
-```sh
-make ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- O=out gki_defconfig
-scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm64/configs/saigo_debug.config
-make ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- O=out olddefconfig
-```
-
-The GitHub workflow exposes the same thing as the `debug` input.
-
-Two entries that never existed in this tree (`CONFIG_SUSPEND_TO_IDLE`,
-`CONFIG_PM_RUNTIME`) were dropped from the defconfig; they were silently
-ignored.  `CONFIG_SECURITYFS` (selected by `CONFIG_SECURITY_SAFESETID`) and
-`CONFIG_STACKPROTECTOR_PER_TASK` are back at their upstream values.
+The `saigo_debug.config` fragment and the workflow's `debug` input are
+currently no-ops, since the shipped config already carries the instrumentation.
 
 ## 2. SchedHorizon (`schedhorizon` cpufreq governor)
 
@@ -139,7 +134,7 @@ already did.
   (`scripts/saigo-config-audit.py`) so entries that do not exist can no longer
   be silently dropped;
 * asserts that every Saigo feature survives `olddefconfig`;
-* asserts that no sanitizer option sneaks into a release build;
+* asserts that `CONFIG_STACKPROTECTOR_PER_TASK` stays disabled (GKI ABI);
 * publishes a `.sha256` next to the flashable zip and skips releases for
   instrumented builds.
 
